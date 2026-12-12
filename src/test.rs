@@ -2,11 +2,7 @@
 
 use super::*;
 use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
-use soroban_sdk::{
-    auth::Context,
-    testutils::Ledger,
-    vec, Bytes, BytesN, Env,
-};
+use soroban_sdk::{auth::Context, testutils::Ledger, vec, Bytes, BytesN, Env};
 
 fn generate_p256_keypair(env: &Env, seed: [u8; 32]) -> (SigningKey, BytesN<65>) {
     let signing_key = SigningKey::from_bytes(&seed.into()).unwrap();
@@ -58,6 +54,54 @@ fn check_auth_verifies_p256_passkey_signature() {
         PasskeySignature {
             key_id: key_id.clone(),
             signature: sig,
+            authenticator_data: Bytes::new(&env),
+            client_data_json: Bytes::new(&env),
+        },
+    ];
+    let contexts: Vec<Context> = Vec::new(&env);
+
+    let payload_hash = BytesN::from_array(&env, &payload_bytes);
+    env.try_invoke_contract_check_auth::<PassError>(
+        &contract_id,
+        &payload_hash,
+        sigs.into(),
+        &contexts,
+    )
+    .unwrap();
+}
+
+#[test]
+fn check_auth_verifies_webauthn_assertion_with_client_data() {
+    let env = Env::default();
+    env.ledger().set_timestamp(1_000);
+    let contract_id = env.register(SoroPassAccount, ());
+    let client = SoroPassAccountClient::new(&env, &contract_id);
+
+    let (sk, pubkey) = generate_p256_keypair(&env, [11u8; 32]);
+    let key_id = Bytes::from_slice(&env, b"touchid-web");
+    client.initialize(&key_id, &pubkey);
+
+    // 32 zero bytes -> base64url = 43 'A's
+    let payload_bytes = [0u8; 32];
+    let auth_data = Bytes::from_slice(&env, &[0x11u8; 37]);
+    let client_json = Bytes::from_slice(
+        &env,
+        br#"{"type":"webauthn.get","challenge":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","origin":"http://localhost:5174"}"#,
+    );
+
+    let client_hash = env.crypto().sha256(&client_json);
+    let mut msg = auth_data.clone();
+    msg.extend_from_array(&client_hash.to_array());
+    let msg_hash = env.crypto().sha256(&msg);
+
+    let sig = sign_prehash(&env, &sk, &msg_hash.to_array());
+    let sigs = vec![
+        &env,
+        PasskeySignature {
+            key_id,
+            signature: sig,
+            authenticator_data: auth_data,
+            client_data_json: client_json,
         },
     ];
     let contexts: Vec<Context> = Vec::new(&env);
@@ -88,7 +132,6 @@ fn session_key_expires_and_can_be_revoked() {
     let sess_id = Bytes::from_slice(&env, b"session-1");
     client.add_signer(&sess_id, &sess_pub, &2_000);
 
-    // Valid before expiry
     let payload_bytes = [99u8; 32];
     let sig = sign_prehash(&env, &sess_sk, &payload_bytes);
     let sigs = vec![
@@ -96,6 +139,8 @@ fn session_key_expires_and_can_be_revoked() {
         PasskeySignature {
             key_id: sess_id.clone(),
             signature: sig.clone(),
+            authenticator_data: Bytes::new(&env),
+            client_data_json: Bytes::new(&env),
         },
     ];
     let contexts: Vec<Context> = Vec::new(&env);
