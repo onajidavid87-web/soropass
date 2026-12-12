@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { CheckCircle2, Fingerprint, KeyRound, ShieldCheck } from "lucide-react";
 import {
   createPasskey,
   signWithPasskey,
@@ -17,12 +16,19 @@ export default function App() {
   const [verified, setVerified] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  function copyValue(key: string, value: string) {
+    navigator.clipboard?.writeText(value);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1400);
+  }
 
   async function handleRegister() {
     setError(null);
     setBusy(true);
     try {
-      const res = await createPasskey("soropass-demo");
+      const res = await createPasskey("soropass-user");
       setCredential(res);
       setAssertion(null);
       setVerified(null);
@@ -48,8 +54,6 @@ export default function App() {
       const res = await signWithPasskey(credential.credentialId, payload);
       setAssertion(res);
 
-      // Verify locally with WebCrypto using the exact same message hash Soroban checks:
-      // sha256(authenticatorData || sha256(clientDataJSON))
       const clientHash = new Uint8Array(
         await crypto.subtle.digest("SHA-256", res.clientDataJSON.slice().buffer)
       );
@@ -79,123 +83,131 @@ export default function App() {
     }
   }
 
+  const rows: { key: string; label: string; meta: string; value: string | null }[] = [
+    {
+      key: "payload",
+      label: "signature_payload",
+      meta: "32 bytes",
+      value: payloadHex,
+    },
+    {
+      key: "key_id",
+      label: "owner_key_id",
+      meta: credential ? `${credential.credentialId.length} bytes` : "pending",
+      value: credential ? toHex(credential.credentialId) : null,
+    },
+    {
+      key: "pubkey",
+      label: "owner_pubkey",
+      meta: "65 bytes (0x04 || x || y)",
+      value: credential ? toHex(credential.publicKey65) : null,
+    },
+    {
+      key: "signature",
+      label: "signature",
+      meta: "64 bytes (r || s)",
+      value: assertion ? toHex(assertion.signature64) : null,
+    },
+    {
+      key: "auth_data",
+      label: "authenticator_data",
+      meta: assertion ? `${assertion.authenticatorData.length} bytes` : "pending",
+      value: assertion ? toHex(assertion.authenticatorData) : null,
+    },
+    {
+      key: "client_data",
+      label: "client_data_json",
+      meta: "UTF-8",
+      value: assertion ? new TextDecoder().decode(assertion.clientDataJSON) : null,
+    },
+  ];
+
   return (
-    <div className="wrap">
-      <header className="header">
-        <div className="brand">
-          <div className="brand-icon" aria-hidden="true">
-            <Fingerprint size={19} />
-          </div>
-          <div>
-            <h1>SoroPass WebAuthn Harness</h1>
-            <p>Test real browser TouchID / FaceID P-256 signatures for Soroban __check_auth</p>
-          </div>
-        </div>
+    <main className="page">
+      <header className="top">
+        <h1>SoroPass WebAuthn Test</h1>
+        <p>
+          Register a browser P-256 passkey and sign a 32-byte Soroban payload for{" "}
+          <code>__check_auth</code>.
+        </p>
       </header>
 
-      <div className="steps">
-        <section className="card">
-          <div className="card-head">
-            <h2 className="card-title">
-              <KeyRound size={16} color="#F59E0B" aria-hidden="true" />
-              1. Register WebAuthn P-256 Passkey
-            </h2>
-            {credential && (
-              <span className="badge-ok">
-                <CheckCircle2 size={12} aria-hidden="true" />
-                Passkey ready
-              </span>
-            )}
-          </div>
-          <p className="desc">
-            Creates a hardware-backed secp256r1 passkey and extracts the 65-byte uncompressed public key for <code>initialize()</code>.
-          </p>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={busy}
-            onClick={handleRegister}
-          >
-            <Fingerprint size={15} aria-hidden="true" />
-            {credential ? "Create Another Passkey" : "Create Passkey (TouchID / FaceID)"}
-          </button>
+      <div className="actions">
+        <button
+          type="button"
+          className="btn btn-solid"
+          disabled={busy}
+          onClick={handleRegister}
+        >
+          {credential ? "New Passkey" : "Create Passkey"}
+        </button>
 
-          {credential && (
-            <div className="kv">
-              <span className="kv-label">owner_key_id ({credential.credentialId.length} bytes)</span>
-              {toHex(credential.credentialId)}
-              <span className="kv-label" style={{ marginTop: 10 }}>
-                owner_pubkey (65-byte uncompressed secp256r1)
-              </span>
-              {toHex(credential.publicKey65)}
-            </div>
-          )}
-        </section>
+        <button
+          type="button"
+          className="btn"
+          disabled={!credential || busy}
+          onClick={handleSign}
+        >
+          Sign Payload
+        </button>
 
-        <section className="card">
-          <div className="card-head">
-            <h2 className="card-title">
-              <ShieldCheck size={16} color="#10B981" aria-hidden="true" />
-              2. Sign 32-Byte Soroban Payload & Verify
-            </h2>
-            {verified === true && (
-              <span className="badge-ok">
-                <CheckCircle2 size={12} aria-hidden="true" />
-                P-256 Signature Verified
-              </span>
-            )}
-          </div>
-          <p className="desc">
-            Signs the 32-byte Soroban <code>signature_payload</code> challenge, normalizes DER → 64-byte <code>(r || s)</code>, and verifies against <code>sha256(authenticatorData || sha256(clientDataJSON))</code>.
-          </p>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => {
+            setPayloadHex(toHex(crypto.getRandomValues(new Uint8Array(32))));
+            setAssertion(null);
+            setVerified(null);
+          }}
+        >
+          Randomize Payload
+        </button>
 
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-            <button
-              type="button"
-              className="btn btn-emerald"
-              disabled={!credential || busy}
-              onClick={handleSign}
-            >
-              <Fingerprint size={15} aria-hidden="true" />
-              Sign Payload with Passkey
-            </button>
-            <button
-              type="button"
-              className="btn"
-              style={{ background: "#161B29", color: "#F5F7FC" }}
-              onClick={() => setPayloadHex(toHex(crypto.getRandomValues(new Uint8Array(32))))}
-            >
-              Randomize 32B Payload
-            </button>
-          </div>
-
-          <div className="kv">
-            <span className="kv-label">signature_payload (32-byte Soroban tx hash)</span>
-            {payloadHex}
-          </div>
-
-          {assertion && (
-            <div className="kv">
-              <span className="kv-label">signature (64-byte raw r || s for secp256r1_verify)</span>
-              {toHex(assertion.signature64)}
-              <span className="kv-label" style={{ marginTop: 10 }}>
-                authenticator_data ({assertion.authenticatorData.length} bytes)
-              </span>
-              {toHex(assertion.authenticatorData)}
-              <span className="kv-label" style={{ marginTop: 10 }}>
-                client_data_json
-              </span>
-              {new TextDecoder().decode(assertion.clientDataJSON)}
-            </div>
-          )}
-
-          {error && (
-            <div className="error-box" role="alert">
-              {error}
-            </div>
-          )}
-        </section>
+        <span
+          className={`status-line ${verified === true ? "status-ok" : "status-idle"}`}
+        >
+          {verified === true
+            ? "Verified (WebCrypto P-256)"
+            : verified === false
+              ? "Verification failed"
+              : credential
+                ? "Passkey ready"
+                : "No passkey"}
+        </span>
       </div>
-    </div>
+
+      {error && (
+        <div className="error-line" role="alert">
+          {error}
+        </div>
+      )}
+
+      <div className="table">
+        {rows.map((row) => (
+          <div className="row" key={row.key}>
+            <div className="row-head">
+              <div>
+                <span className="row-label">{row.label}</span>
+                <span className="row-meta">{row.meta}</span>
+              </div>
+              {row.value && (
+                <button
+                  type="button"
+                  className="copy-btn"
+                  onClick={() => copyValue(row.key, row.value!)}
+                >
+                  {copiedKey === row.key ? "Copied" : "Copy"}
+                </button>
+              )}
+            </div>
+            {row.value ? (
+              <div className="hex">{row.value}</div>
+            ) : (
+              <div className="empty">—</div>
+            )}
+          </div>
+        ))}
+      </div>
+    </main>
   );
 }
